@@ -7,3 +7,6 @@ auto/
 \.Rhistory
 
 minfi\.Rproj
+dev/scratch
+.claude
+pipeline.config.local.R

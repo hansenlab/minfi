@@ -9,7 +9,7 @@
 }
 \usage{
 read.metharray.exp(base = NULL, targets = NULL, extended = FALSE,
-    recursive = FALSE, verbose = FALSE, force = FALSE)
+    recursive = FALSE, verbose = 0L, BPPARAM = SerialParam())
 }
 \arguments{
   \item{base}{The base directory.}
@@ -17,9 +17,13 @@ read.metharray.exp(base = NULL, targets = NULL, extended = FALSE,
   \item{extended}{Should the output of the function be a
     \code{"RGChannelSetExtended"} (default is \code{"RGChannelSet"}).}
   \item{recursive}{Should the search be recursive (see details)}
-  \item{verbose}{Should the function be verbose?}
-  \item{force}{Should reading different size IDAT files be forced? See
-    the documentation for \code{\link{read.metharray}}}
+  \item{verbose}{Verbosity level (\code{0L} silent, \code{1L} phase
+    summaries + per-sample worker messages, \code{2L} adds master-side
+    periodic progress). \code{TRUE}/\code{FALSE} also accepted for back
+    compat; see \code{\link{read.metharray}}.}
+  \item{BPPARAM}{A \code{\link[BiocParallel]{BiocParallelParam}} instance
+    passed to \code{\link{read.metharray}} to control how IDAT files are
+    read.  See \code{\link{read.metharray}} for details.}
 }
 \details{
   If the \code{targets} argument is \code{NULL}, the function finds all

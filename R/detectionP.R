@@ -10,53 +10,118 @@ setGeneric(
 
 # Internal methods -------------------------------------------------------------
 
-# NOTE: `...` is ignored
+# Matrix method: per-column-independent inner loop, so it parallelises
+# trivially over samples via BPPARAM. With MulticoreParam the forked
+# workers see Red/Green via copy-on-write (no per-task IPC for the
+# matrices); with SnowParam Red/Green are serialised per task, which can
+# be expensive on very large cohorts -- prefer MulticoreParam on Linux/
+# macOS for the biggest win.
+#
+# The hot loop also avoids the character-rowname lookups the original
+# code did on every sample. Master pre-computes the integer row offsets
+# of every address it needs (control probes, TypeI Red AddressA/B, TypeI
+# Green AddressA/B, TypeII AddressA) and the integer destinations in the
+# output row order (TypeI.Red$Name etc. -> position in locusNames);
+# workers then index Red/Green positionally instead of by character.
 setMethod(
     ".detectionP",
     c("matrix", "matrix"),
     function(Red, Green, locusNames, controlIdx, TypeI.Red, TypeI.Green, TypeII,
-             ...) {
-        # Set up output matrix with appropriate dimensions and type
-        detP <- matrix(NA_real_,
-                       nrow = length(locusNames),
-                       ncol = ncol(Red),
+             verbose = 0L, BPPARAM = SerialParam()) {
+        verbose <- .normalize_verbose(verbose)
+
+        # Per-sample control-probe summary stats (cheap, single sequential
+        # pass over the control rows; not worth parallelising).
+        rBg <- Red[controlIdx, , drop = FALSE]
+        gBg <- Green[controlIdx, , drop = FALSE]
+        rMu <- colMedians(rBg); rSd <- colMads(rBg)
+        gMu <- colMedians(gBg); gSd <- colMads(gBg)
+        rm(rBg, gBg)
+
+        # Pre-resolve every address as an integer position into the IDAT's
+        # row order so the worker's hot loop is pure positional indexing.
+        ref_addr      <- rownames(Red)
+        tr_addrA_pos  <- match(TypeI.Red$AddressA,   ref_addr)
+        tr_addrB_pos  <- match(TypeI.Red$AddressB,   ref_addr)
+        tg_addrA_pos  <- match(TypeI.Green$AddressA, ref_addr)
+        tg_addrB_pos  <- match(TypeI.Green$AddressB, ref_addr)
+        tii_addrA_pos <- match(TypeII$AddressA,      ref_addr)
+        tr_out  <- match(TypeI.Red$Name,   locusNames)
+        tg_out  <- match(TypeI.Green$Name, locusNames)
+        tii_out <- match(TypeII$Name,      locusNames)
+        n_loci  <- length(locusNames)
+        n_samples <- ncol(Red)
+
+        detP <- matrix(NA_real_, nrow = n_loci, ncol = n_samples,
                        dimnames = list(locusNames, colnames(Red)))
 
-        # Compute summary statistics needed for calculations
-        rBg <- Red[controlIdx, , drop = FALSE]
-        rMu <- colMedians(rBg)
-        rSd <- colMads(rBg)
-        gBg <- Green[controlIdx, , drop = FALSE]
-        gMu <- colMedians(gBg)
-        gSd <- colMads(gBg)
-
-        # Fill output matrix
-        for (j in seq_len(ncol(detP))) {
-            # Type I Red
-            intensity <- Red[TypeI.Red$AddressA, j] + Red[TypeI.Red$AddressB, j]
-            detP[TypeI.Red$Name, j] <- pnorm(
-                q = intensity,
-                mean = 2 * rMu[j],
-                sd = 2 * rSd[j],
-                lower.tail = FALSE)
-            # Type I Green
-            intensity <- Green[TypeI.Green$AddressA, j] +
-                Green[TypeI.Green$AddressB, j]
-            detP[TypeI.Green$Name, j] <- pnorm(
-                q = intensity,
-                mean = 2 * gMu[j],
-                sd = 2 * gSd[j],
-                lower.tail = FALSE)
-            # Type II
-            intensity <- Red[TypeII$AddressA, j] + Green[TypeII$AddressA, j]
-            detP[TypeII$Name, j] <- pnorm(
-                q = intensity,
-                mean = rMu[j] + gMu[j],
-                sd = rSd[j] + gSd[j],
-                lower.tail = FALSE)
+        # Serial fast path: inline loop, direct writes into pre-allocated
+        # detP slice. No bpmapply wrapper, no intermediate matrix copy.
+        # Matches upstream's loop shape but with integer-indexed reads.
+        if (is(BPPARAM, "SerialParam") && verbose < 2L) {
+            for (j in seq_len(n_samples)) {
+                intensity <- Red[tr_addrA_pos, j] + Red[tr_addrB_pos, j]
+                detP[tr_out, j] <- pnorm(intensity, mean = 2 * rMu[j],
+                                         sd = 2 * rSd[j], lower.tail = FALSE)
+                intensity <- Green[tg_addrA_pos, j] + Green[tg_addrB_pos, j]
+                detP[tg_out, j] <- pnorm(intensity, mean = 2 * gMu[j],
+                                         sd = 2 * gSd[j], lower.tail = FALSE)
+                intensity <- Red[tii_addrA_pos, j] + Green[tii_addrA_pos, j]
+                detP[tii_out, j] <- pnorm(intensity, mean = rMu[j] + gMu[j],
+                                          sd = rSd[j] + gSd[j],
+                                          lower.tail = FALSE)
+            }
+            return(detP)
         }
 
-        # Return output matrix
+        # Parallel path: per-column tasks. BiocParallel dispatches via
+        # mclapply for MulticoreParam (efficient queue across forked
+        # workers), so explicit chunking is unnecessary -- each task
+        # returns a length-n_loci numeric vector. Master walks the
+        # result list and slice-writes column-by-column, freeing each
+        # slot as it goes so peak memory stays at detP + one column
+        # instead of detP + all-columns.
+        compute_col <- function(j, Red, Green, rMu, rSd, gMu, gSd,
+                                tr_addrA_pos, tr_addrB_pos, tr_out,
+                                tg_addrA_pos, tg_addrB_pos, tg_out,
+                                tii_addrA_pos, tii_out, n_loci) {
+            out <- rep(NA_real_, n_loci)
+            intensity <- Red[tr_addrA_pos, j] + Red[tr_addrB_pos, j]
+            out[tr_out] <- pnorm(intensity, mean = 2 * rMu[j], sd = 2 * rSd[j],
+                                 lower.tail = FALSE)
+            intensity <- Green[tg_addrA_pos, j] + Green[tg_addrB_pos, j]
+            out[tg_out] <- pnorm(intensity, mean = 2 * gMu[j], sd = 2 * gSd[j],
+                                 lower.tail = FALSE)
+            intensity <- Red[tii_addrA_pos, j] + Green[tii_addrA_pos, j]
+            out[tii_out] <- pnorm(intensity, mean = rMu[j] + gMu[j],
+                                  sd = rSd[j] + gSd[j], lower.tail = FALSE)
+            out
+        }
+
+        col_list <- .bpmapply_with_progress(
+            FUN       = compute_col,
+            iter_args = list(j = seq_len(n_samples)),
+            MoreArgs  = list(
+                Red = Red, Green = Green,
+                rMu = rMu, rSd = rSd, gMu = gMu, gSd = gSd,
+                tr_addrA_pos = tr_addrA_pos, tr_addrB_pos = tr_addrB_pos,
+                tr_out = tr_out,
+                tg_addrA_pos = tg_addrA_pos, tg_addrB_pos = tg_addrB_pos,
+                tg_out = tg_out,
+                tii_addrA_pos = tii_addrA_pos, tii_out = tii_out,
+                n_loci = n_loci),
+            BPPARAM   = BPPARAM,
+            verbose   = verbose,
+            label     = "detectionP")
+
+        # NB: replacing the slot with `numeric(0)` (NOT NULL, which would
+        # remove the element and break the seq_along walk) lets the GC
+        # reclaim each per-column vector as we copy it into detP, so peak
+        # memory stays at ~detP + one column instead of detP + all-columns.
+        for (j in seq_along(col_list)) {
+            detP[, j] <- col_list[[j]]
+            col_list[[j]] <- numeric(0)
+        }
         detP
     }
 )
@@ -115,7 +180,8 @@ setMethod(
 #       `Red` and `Green`, the number of elements loaded into memory is
 #       doubled. If running into memory issues, try halving
 #       getOption("DelayedArray.block.size")
-detectionP <- function(rgSet, type = "m+u") {
+detectionP <- function(rgSet, type = "m+u", verbose = 0L,
+                       BPPARAM = SerialParam()) {
     .isRGOrStop(rgSet)
 
     # Extract data to pass to low-level function that constructs `detP`
@@ -135,7 +201,9 @@ detectionP <- function(rgSet, type = "m+u") {
         controlIdx = controlIdx,
         TypeI.Red = TypeI.Red,
         TypeI.Green = TypeI.Green,
-        TypeII = TypeII)
+        TypeII = TypeII,
+        verbose = verbose,
+        BPPARAM = BPPARAM)
 
     detP
 }

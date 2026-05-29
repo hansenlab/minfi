@@ -1,5 +1,37 @@
 # Internal functions -----------------------------------------------------------
 
+# Resolves the row-alignment between a list of per-sample IDAT outputs and
+# the reference address vector pre-read in master. For a uniform cohort
+# (every sample's probe count == refN) the alignment degenerates to the
+# identity and sampleIdx is NULL. For a mixed cohort (same array type,
+# different probe counts -- e.g. early-access vs final-release EPIC) it
+# computes the intersection over the distinct address vectors and a
+# per-sample integer index that maps the intersection back into each
+# version's row order.
+#
+# Returns list(commonAddresses, sampleIdx). sampleIdx is NULL for the
+# uniform case; otherwise a list of integer vectors, one per sample.
+.alignProbeAddresses <- function(sampleData, refAddr) {
+    ns <- vapply(sampleData, function(s) s$n, integer(1L))
+    if (length(unique(ns)) == 1L) {
+        return(list(commonAddresses = as.character(refAddr),
+                    sampleIdx = NULL))
+    }
+    distinct_ns <- sort(unique(ns))
+    version_addrs <- lapply(distinct_ns, function(target_n) {
+        idx <- match(target_n, ns)
+        a <- sampleData[[idx]]$addr
+        if (is.null(a)) refAddr else a
+    })
+    commonAddresses <- as.character(Reduce("intersect", version_addrs))
+    version_match <- lapply(version_addrs,
+        function(a) match(commonAddresses, as.character(a)))
+    sample_version_id <- match(ns, distinct_ns)
+    sampleIdx <- lapply(sample_version_id,
+                        function(v) version_match[[v]])
+    list(commonAddresses = commonAddresses, sampleIdx = sampleIdx)
+}
+
 .guessArrayTypes <- function(nProbes) {
     if (nProbes >= 622000 && nProbes <= 623000) {
         arrayAnnotation <- c(
@@ -43,8 +75,14 @@
 
 # Exported functions -----------------------------------------------------------
 
-read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
-                           force = FALSE) {
+read.metharray <- function(basenames, extended = FALSE, verbose = 0L,
+                           BPPARAM = SerialParam()) {
+
+    # `verbose` accepts either a logical (back-compat with the historical
+    # TRUE/FALSE API) or an integer in {0, 1, 2}; see ?read.metharray. v >= 2
+    # turns on master-side progress lines so long-running parallel reads
+    # always show activity instead of going silent between worker batches.
+    verbose <- .normalize_verbose(verbose)
 
     # TODO: Need to think about API. Currently, if `BACKEND` is NULL then the
     #       RGSet is matrix-backed. However, within the DelayedArray package,
@@ -54,8 +92,6 @@ read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
     #       ordinary matrix as the seed over directly using the ordinary matrix
     #       (at least within minfi).
     BACKEND <- getAutoRealizationBackend()
-    BPREDO <- list()
-    BPPARAM <- SerialParam()
 
     # Check files exist
     basenames <- sub("_Grn\\.idat.*", "", basenames)
@@ -79,50 +115,75 @@ read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
         R.files[these.dont.exists] <- paste0(R.files[these.dont.exists], ".gz")
     }
     if (!all(file.exists(R.files))) {
-        noexits <- R.files[!file.exists(G.files)]
+        noexits <- sub("\\.gz", "", R.files[!file.exists(R.files)])
         stop("The following specified files do not exist:",
              paste(noexits, collapse = ", "))
     }
 
-    # Load 'Quants' from IDAT file, including 'SD' and 'NBeads' if extend is
-    #       TRUE
-    # TODO: Perform fewer realizations. E.g., if the block size is set large
-    #       enough so that k arrays' data can be kept in memory then should
-    #       only perform a realization every k-th array.
+    if (verbose >= 2L) {
+        message(sprintf(
+            "[read.metharray] %d IDAT pair(s) found; using %d worker(s) via %s",
+            length(G.files), bpnworkers(BPPARAM), class(BPPARAM)[1L]))
+    }
+
+    # Pre-read the first IDAT to obtain a reference set of probe addresses;
+    # every worker is then handed `refN` and skips returning its own `addr`
+    # whenever its array has the same probe count. For a single-array study
+    # this collapses per-sample IPC by ~5-15MB (the serialised rownames),
+    # which at N>=1000 is the dominant overhead in the parallel path.
+    refQ <- readIDAT(G.files[[1L]])[["Quants"]]
+    refAddr <- rownames(refQ)
+    refN <- length(refAddr)
+    rm(refQ)
+
+    if (verbose >= 2L) {
+        message(sprintf(
+            "[read.metharray] Reference probe count from first IDAT: %d", refN))
+    }
+
+    # Each worker reads both channels of one sample and returns only the
+    # vectors needed for the final matrices. addr is sent back only when
+    # the probe count differs from the reference -- the master then needs it
+    # to compute the address intersection for the mixed-cohort path.
+    read_one <- function(g_file, r_file, refN, extended, verbose) {
+        if (verbose >= 1L) message("[read.metharray] Reading ", basename(g_file))
+        gQ <- readIDAT(g_file)[["Quants"]]
+        if (verbose >= 1L) message("[read.metharray] Reading ", basename(r_file))
+        rQ <- readIDAT(r_file)[["Quants"]]
+        n <- nrow(gQ)
+        out <- list(
+            n     = n,
+            addr  = if (n == refN) NULL else rownames(gQ),
+            gMean = gQ[, "Mean"],
+            rMean = rQ[, "Mean"])
+        if (extended) {
+            out$gSD    <- gQ[, "SD"]
+            out$rSD    <- rQ[, "SD"]
+            out$nBeads <- gQ[, "NBeads"]
+        }
+        out
+    }
+
     stime <- system.time({
-        G.Quants <- bplapply(G.files, function(xx) {
-            if (verbose) message("[read.metharray] Reading ", basename(xx))
-            Quants <- readIDAT(xx)[["Quants"]]
-            if (!extended) {
-                Quants <- Quants[, "Mean", drop = FALSE]
-            }
-            if (!is.null(BACKEND)) {
-                Quants <- realize(Quants, BACKEND = BACKEND)
-            }
-            Quants
-        }, BPREDO = BPREDO, BPPARAM = BPPARAM)
-        R.Quants <- bplapply(R.files, function(xx) {
-            if (verbose) message("[read.metharray] Reading ", basename(xx))
-            Quants <- readIDAT(xx)[["Quants"]]
-            if (!extended) {
-                Quants <- Quants[, "Mean", drop = FALSE]
-            }
-            if (!is.null(BACKEND)) {
-                Quants <- realize(Quants, BACKEND = BACKEND)
-            }
-            Quants
-        }, BPREDO = BPREDO, BPPARAM = BPPARAM)
+        sampleData <- .bpmapply_with_progress(
+            FUN       = read_one,
+            iter_args = list(g_file = G.files, r_file = R.files),
+            MoreArgs  = list(refN = refN, extended = extended,
+                             verbose = verbose),
+            BPPARAM   = BPPARAM,
+            verbose   = verbose,
+            label     = "read.metharray")
     })[3]
-    if (verbose) {
+    if (verbose >= 1L) {
         message(sprintf("[read.metharray] Read idat files in %.1f seconds",
                         stime))
     }
-    if (verbose) {
+    if (verbose >= 1L) {
         message("[read.metharray] Creating data matrices ... ",
                 appendLF = FALSE)
     }
     ptime1 <- proc.time()
-    allNProbes <- vapply(G.Quants, nrow, integer(1L))
+    allNProbes <- vapply(sampleData, function(s) s$n, integer(1L))
     arrayTypes <- cbind(do.call(rbind, lapply(allNProbes, .guessArrayTypes)),
                         size = allNProbes)
     sameLength <- (length(unique(arrayTypes[, "size"])) == 1)
@@ -135,43 +196,75 @@ read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
         stop("[read.metharray] Trying to parse different IDAT files, of ",
              "different size and type.")
     }
-    if (!sameLength && sameArray && !force) {
-        stop("[read.metharray] Trying to parse IDAT files with different ",
-             "array size but seemingly all of the same type.\n  You can force ",
-             "this by 'force=TRUE', see the man page ?read.metharray")
+    if (!sameLength && verbose >= 1L) {
+        message(sprintf(
+            "[read.metharray] mixed probe counts auto-detected (%s); ",
+            paste(sort(unique(arrayTypes[, "size"])), collapse = ", ")),
+            "output restricted to the address intersection")
     }
-    commonAddresses <- as.character(
-        Reduce("intersect", lapply(G.Quants, rownames)))
-    # NOTE: Must manually set colnames because it is not safe to assume these
-    #       will be correctly deparsed
-    GreenMean <- do.call(
-        cbind,
-        lapply(G.Quants, function(xx) xx[commonAddresses, "Mean"]))
-    colnames(GreenMean) <- names(G.Quants)
-    RedMean <- do.call(
-        cbind,
-        lapply(R.Quants, function(xx) xx[commonAddresses, "Mean"]))
-    colnames(RedMean) <- names(R.Quants)
+
+    # IDATs from the same array with the same number of probes carry
+    # identical addresses, so when sameLength holds we use the reference
+    # addresses pre-read above and align every sample's vectors by position.
+    # For mixed-size cohorts (different probe counts within the same array
+    # type, e.g. early-access vs final-release EPIC) we *deduplicate by
+    # probe count* before intersecting: a real-world mixed cohort almost
+    # always has only 2-3 distinct probe counts, not N distinct address
+    # sets. Running intersect over those few unique versions instead of N
+    # copies turns an O(N*n) master-side cost into O(V*n), where V is
+    # typically 2 or 3.
+    aligned <- .alignProbeAddresses(sampleData, refAddr)
+    commonAddresses <- aligned$commonAddresses
+    sampleIdx       <- aligned$sampleIdx
+
+    n <- length(commonAddresses)
+    k <- length(sampleData)
+    sampleNames <- names(G.files)
+
+    # Pre-allocate the output matrix and copy column-by-column, freeing each
+    # sample's vector as we consume it so peak memory stays close to the
+    # final matrix size rather than 2x it.
+    pull <- function(field) {
+        m <- matrix(integer(1L), nrow = n, ncol = k,
+                    dimnames = list(NULL, sampleNames))
+        storage.mode(m) <- storage.mode(sampleData[[1L]][[field]])
+        if (is.null(sampleIdx)) {
+            for (j in seq_len(k)) {
+                m[, j] <- sampleData[[j]][[field]]
+                sampleData[[j]][[field]] <<- NULL
+            }
+        } else {
+            for (j in seq_len(k)) {
+                m[, j] <- sampleData[[j]][[field]][sampleIdx[[j]]]
+                sampleData[[j]][[field]] <<- NULL
+            }
+        }
+        if (!is.null(BACKEND)) m <- realize(m, BACKEND = BACKEND)
+        m
+    }
+
+    GreenMean <- pull("gMean")
+    RedMean   <- pull("rMean")
     if (extended) {
-        GreenSD <- do.call(
-            cbind,
-            lapply(G.Quants, function(xx) xx[commonAddresses, "SD"]))
-        colnames(GreenSD) <- names(G.Quants)
-        RedSD <- do.call(
-            cbind,
-            lapply(R.Quants, function(xx) xx[commonAddresses, "SD"]))
-        colnames(RedSD) <- names(R.Quants)
-        NBeads <- do.call(
-            cbind,
-            lapply(G.Quants, function(xx) xx[commonAddresses, "NBeads"]))
-        colnames(NBeads) <- names(G.Quants)
+        GreenSD <- pull("gSD")
+        RedSD   <- pull("rSD")
+        NBeads  <- pull("nBeads")
     }
+    rm(sampleData)
+
     ptime2 <- proc.time()
     stime <- (ptime2 - ptime1)[3]
-    if (verbose) {
+    if (verbose >= 1L) {
         message(sprintf("done in %.1f seconds", stime))
     }
-    if (verbose) {
+    if (verbose >= 2L) {
+        message(sprintf(
+            "[read.metharray] Array: %s / %s, %d x %d Red+Green matrices (~%s each)",
+            arrayTypes[1L, 1L], arrayTypes[1L, 2L],
+            nrow(GreenMean), ncol(GreenMean),
+            .bytes_human(GreenMean)))
+    }
+    if (verbose >= 1L) {
         message("[read.metharray] Instantiating final object ... ",
                 appendLF = FALSE)
     }
@@ -190,7 +283,7 @@ read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
     out@annotation <- c(array = arrayTypes[1, 1], annotation = arrayTypes[1, 2])
     ptime2 <- proc.time()
     stime <- (ptime2 - ptime1)[3]
-    if (verbose) {
+    if (verbose >= 1L) {
         message(sprintf("done in %.1f seconds", stime))
     }
     out
@@ -309,8 +402,8 @@ read.metharray.sheet <- function(base, pattern = "csv$", ignore.case = TRUE,
 }
 
 read.metharray.exp <- function(base = NULL, targets = NULL, extended = FALSE,
-                               recursive = FALSE, verbose = FALSE,
-                               force = FALSE) {
+                               recursive = FALSE, verbose = 0L,
+                               BPPARAM = SerialParam()) {
     if (!is.null(targets)) {
         if (!"Basename" %in% names(targets)) {
             stop("Need 'Basename' amongst the column names of 'targets'")
@@ -324,7 +417,7 @@ read.metharray.exp <- function(base = NULL, targets = NULL, extended = FALSE,
             basenames = files,
             extended = extended,
             verbose = verbose,
-            force = force)
+            BPPARAM = BPPARAM)
         pD <- targets
         pD$filenames <- files
         rownames(pD) <- colnames(rgSet)
@@ -371,5 +464,5 @@ read.metharray.exp <- function(base = NULL, targets = NULL, extended = FALSE,
         basenames = commonFiles,
         extended = extended,
         verbose = verbose,
-        force = force)
+        BPPARAM = BPPARAM)
 }

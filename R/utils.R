@@ -115,22 +115,6 @@ ilogit2 <- function(x) 2^x / (1 + 2^x)
     }
 }
 
-.digestMatrix <- function(mat, digits = 6) {
-    content <- sprintf(paste0("%.", digits, "f"), mat)
-    # NOTE: Handling signed zero as per IEEE specs
-    zero <- paste(c("0.", rep("0", digits)), collapse = "")
-    content[content == paste0("-", zero)] <- zero
-    digest::digest(c(content, rownames(mat), colnames(mat)))
-}
-
-.digestVector <- function(vec, digits = 6) {
-    content <- sprintf(paste0("%.", digits, "f"), vec)
-    # NOTE: Handling signed zero as per IEEE specs
-    zero <- paste(c("0.", rep("0", digits)), collapse = "")
-    content[content == paste0("-", zero)] <- zero
-    digest::digest(content)
-}
-
 .isGenomicOrStop <- function(object) {
     if (!is(object, "GenomicMethylSet") && !is(object, "GenomicRatioSet")) {
         stop("object is of class '", class(object), "', but needs to be of ",

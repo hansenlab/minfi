@@ -1,7 +1,15 @@
 Package: minfi
-Version: 1.49.3
-Title: Analyze Illumina Infinium DNA methylation arrays
+Version: 1.59.0.9000
+Title: Analyze Illumina Infinium DNA methylation arrays (sebhoss fork)
 Description: Tools to analyze & visualize Illumina Infinium methylation arrays.
+    This is a fork of the Bioconductor `minfi` package maintained at
+    https://github.com/sebhoss/minfi. It adds a `BPPARAM` argument to
+    `read.metharray()` / `read.metharray.exp()` for parallel IDAT reading,
+    plus `process.metharray()` which streams large cohorts straight into
+    a bigmelon-compatible GDS file. The fork's version number is kept above
+    Bioconductor's current devel (X.Y.Z.9000) so a stray
+    BiocManager::install() will not silently overwrite it with the upstream
+    release.
 Authors@R: c(person(c("Kasper", "Daniel"), "Hansen", role = c("cre", "aut"),
                     email = "kasperdanielhansen@gmail.com"),
              person("Martin", "Aryee", role = "aut"),
@@ -24,8 +32,9 @@ Suggests: IlluminaHumanMethylation450kmanifest (>= 0.2.0),
 	  minfiData (>= 0.18.0),
 	  minfiDataEPIC,
 	  FlowSorted.Blood.450k (>= 1.0.1),
-	  RUnit,
-	  digest,
+	  testthat (>= 3.0.0),
+	  bigmelon,
+	  gdsfmt,
 	  BiocStyle,
 	  knitr,
 	  rmarkdown,
@@ -85,6 +94,8 @@ Collate:  AllGenerics.R
 	  qc.R
 	  read.450k.R
 	  read.meth.R
+	  read.meth.streaming.R
+	  pipeline.preprocess.R
 	  read.meth2.R
 	  read.geo.R
 	  read.manifest.R
@@ -94,10 +105,12 @@ Collate:  AllGenerics.R
 	  compartments.R
 	  combineArrays.R
 	  DelayedArray_utils.R
+	  zzz.R
 VignetteBuilder: knitr
+Config/testthat/edition: 3
 License: Artistic-2.0
-URL: https://github.com/hansenlab/minfi
-BugReports: https://github.com/hansenlab/minfi/issues
+URL: https://github.com/sebhoss/minfi
+BugReports: https://github.com/sebhoss/minfi/issues
 LazyData: yes
 biocViews: ImmunoOncology, DNAMethylation, DifferentialMethylation, Epigenetics, Microarray, MethylationArray,
 	   MultiChannel, TwoChannel, DataImport, Normalization, Preprocessing, QualityControl

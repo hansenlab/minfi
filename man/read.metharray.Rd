@@ -7,7 +7,8 @@
   Parsing IDAT files from Illumina methylation arrays.
 }
 \usage{
-read.metharray(basenames, extended = FALSE, verbose = FALSE, force = FALSE)
+read.metharray(basenames, extended = FALSE, verbose = 0L,
+               BPPARAM = SerialParam())
 }
 \arguments{
   \item{basenames}{The basenames or filenames of the IDAT files.  By
@@ -17,22 +18,30 @@ read.metharray(basenames, extended = FALSE, verbose = FALSE, force = FALSE)
     or \code{_Red.idat} (but only one of the colors)}
   \item{extended}{Should a \code{RGChannelSet} or a
     \code{RGChannelSetExtended} be returned. }
-  \item{verbose}{Should the function be verbose?}
-  \item{force}{Should reading different size IDAT files be forced? See
-    Details.}
+  \item{verbose}{Verbosity level. Either an integer \code{0L}, \code{1L},
+    or \code{2L}, or a logical (\code{FALSE} maps to \code{0L},
+    \code{TRUE} to \code{1L}, for back-compat). \code{0L} is silent;
+    \code{1L} prints phase summaries and per-sample worker messages;
+    \code{2L} additionally prints master-side progress updates every chunk
+    of samples (so long-running parallel runs always show activity), plus
+    extra context (array type, output matrix size, memory footprint).}
+  \item{BPPARAM}{A \code{\link[BiocParallel]{BiocParallelParam}} instance
+    controlling how IDAT files are read.  Defaults to
+    \code{\link[BiocParallel]{SerialParam}}; pass e.g.
+    \code{\link[BiocParallel]{MulticoreParam}(4)} to read files in parallel.}
 }
 \details{
-  The type of methylation array is guess by looking at the number of
-  probes in the IDAT files.
+  The type of methylation array is inferred from the number of probes in
+  the IDAT files.
 
-  We have seen IDAT files from the same array, but with different number
-  of probes in the wild.  Specifically this is the case for early access
-  EPIC arrays which have fewer probes than final release EPIC arrays.
-  It is possible to combine IDAT files from the same inferred array, but
-  with different number of probes, into the same \code{RGChannelSet} by
-  setting \code{force=TRUE}.  The output object will have the same
-  number of probes as the smallest array being parsed; effectively
-  removing probes which could have been analyzed.
+  IDAT files from the same array type but with different probe counts
+  (e.g. early-access vs final-release EPIC) are supported automatically:
+  the output is restricted to the intersection of probe addresses found
+  across every distinct version. The intersect is computed per distinct
+  probe count rather than per sample, so a cohort of N samples with V
+  distinct versions costs O(V*n) instead of O(N*n) master-side work.
+  Mixing different array types entirely (e.g. 450k + EPIC) is still a
+  hard error -- use \code{combineArrays()} for that.
 }
 \value{
   An object of class \code{RGChannelSet} or
