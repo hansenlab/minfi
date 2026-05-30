@@ -1,4 +1,4 @@
-^\.travis\.yml$
+^\.github$
 .DS_Store
 minfi.Rproj
 ^.*\.Rproj$

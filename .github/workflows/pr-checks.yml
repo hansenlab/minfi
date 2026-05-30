@@ -1,0 +1,214 @@
+# SPDX-FileCopyrightText: Continuous-integration configuration, not part of the minfi package
+# SPDX-License-Identifier: Artistic-2.0
+#
+# Runs on every pull request targeting the fork's main branch (devel).
+# Six jobs:
+#   lint              - lintr on the fork's value-add files only
+#   R-CMD-check       - rcmdcheck (the canonical R package check)
+#   bioc-check        - BiocCheck (Bioconductor-specific, advisory)
+#   test-fast         - pure + unit testthat buckets (no data packages)
+#   test-integration  - full testthat suite incl. real IDAT I/O
+#   coverage          - covr + Codecov upload
+#
+# The Bioc-devel jobs run inside the same Bioconductor devel image the
+# dev/ scripts target, so R and most BiocSoft dependencies are already
+# present. Dependency installs are cached by r-lib/actions across runs;
+# the multi-GB data packages (minfiData, minfiDataEPIC, bigmelon, EPIC
+# manifests/annotations) are paid once and then restored from cache.
+#
+# Several jobs strip the `importClassesFrom(GenomeInfoDb, Seqinfo)` line
+# from NAMESPACE before building: current Bioc-devel GenomeInfoDb no
+# longer exports Seqinfo as a class, so the import fails to resolve.
+# This mirrors what dev/run_tests.sh does for its own install. The edit
+# is applied to the ephemeral CI checkout only.
+
+name: PR checks
+
+on:
+  pull_request:
+    branches: [devel]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: lint (fork files)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Install lintr
+        run: Rscript -e 'install.packages("lintr")'
+
+      # The fork's value-add lives in these files (see CLAUDE.md). The
+      # rest of R/ is upstream minfi and is intentionally not linted.
+      # object_usage_linter needs the package namespace loadable, which
+      # it is not in this lightweight job, so it is disabled here; the
+      # rest of the default linter set runs.
+      - name: Lint
+        run: |
+          Rscript -e '
+            files <- c(
+              "R/read.meth.R",
+              "R/read.meth.streaming.R",
+              "R/pipeline.preprocess.R",
+              "R/zzz.R",
+              "R/utils.R"
+            )
+            linters <- lintr::linters_with_defaults(
+              line_length_linter = lintr::line_length_linter(120L),
+              object_usage_linter = NULL
+            )
+            total <- 0L
+            for (f in files) {
+              l <- lintr::lint(f, linters = linters)
+              print(l)
+              total <- total + length(l)
+            }
+            if (total > 0L) {
+              stop(sprintf("lintr reported %d lint(s)", total))
+            }
+          '
+
+  R-CMD-check:
+    name: R CMD check
+    runs-on: ubuntu-latest
+    container: bioconductor/bioconductor_docker:devel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          dependencies: '"all"'
+          extra-packages: any::rcmdcheck
+          needs: check
+
+      - name: Drop unresolvable Seqinfo import
+        run: sed -i '/importClassesFrom(GenomeInfoDb, Seqinfo)/d' NAMESPACE
+
+      - name: rcmdcheck
+        run: |
+          Rscript -e '
+            rcmdcheck::rcmdcheck(
+              args         = c("--no-manual", "--ignore-vignettes"),
+              build_args   = c("--no-build-vignettes"),
+              error_on     = "error",
+              check_dir    = "check"
+            )
+          '
+
+      - name: Upload check artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rcmdcheck-results
+          path: check
+          retention-days: 7
+
+  bioc-check:
+    name: BiocCheck (advisory)
+    runs-on: ubuntu-latest
+    container: bioconductor/bioconductor_docker:devel
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          dependencies: '"all"'
+          extra-packages: bioc::BiocCheck
+
+      - name: Drop unresolvable Seqinfo import
+        run: sed -i '/importClassesFrom(GenomeInfoDb, Seqinfo)/d' NAMESPACE
+
+      - name: BiocCheck
+        run: Rscript -e 'BiocCheck::BiocCheck(".")'
+
+  test-fast:
+    name: tests (pure + unit)
+    runs-on: ubuntu-latest
+    container: bioconductor/bioconductor_docker:devel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # Hard dependencies only: the data packages live in Suggests and
+      # are not needed here. The integration test files are still sourced
+      # but every data-package-dependent test skips via skip_if_*.
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          dependencies: '"hard"'
+          extra-packages: any::testthat
+
+      - name: Pure + unit tests
+        run: bash dev/run_tests.sh
+
+  test-integration:
+    name: tests (integration)
+    runs-on: ubuntu-latest
+    container: bioconductor/bioconductor_docker:devel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          dependencies: '"all"'
+
+      - name: Full suite (MINFI_RUN_INTEGRATION=1)
+        run: bash dev/run_tests.sh --integration
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    container: bioconductor/bioconductor_docker:devel
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Mark workspace safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          dependencies: '"all"'
+          extra-packages: any::covr
+
+      - name: Drop unresolvable Seqinfo import
+        run: sed -i '/importClassesFrom(GenomeInfoDb, Seqinfo)/d' NAMESPACE
+
+      - name: covr
+        env:
+          MINFI_RUN_INTEGRATION: "1"
+        run: |
+          Rscript -e '
+            cov <- covr::package_coverage(quiet = FALSE)
+            print(cov)
+            covr::to_cobertura(cov, "cobertura.xml")
+          '
+
+      - name: Upload to Codecov
+        uses: codecov/codecov-action@v4
+        with:
+          files: cobertura.xml
+          token: ${{ secrets.CODECOV_TOKEN }}
+          fail_ci_if_error: false
