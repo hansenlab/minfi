@@ -4,6 +4,7 @@ minfi.Rproj
 ^.*\.Rproj$
 ^\.Rproj\.user$
 ^review\.md$
+^review2\.md$
 ^CLAUDE\.md$
 ^dev$
 ^pipeline\.config\.local\.R$

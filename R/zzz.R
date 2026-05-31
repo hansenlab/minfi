@@ -50,10 +50,62 @@
     v
 }
 
+# One bpmapply call wrapped for fault tolerance. A worker that dies on a
+# single bad input (an unreadable IDAT, a transient NFS stall) would
+# otherwise discard the work already done on every other input. bptry()
+# captures per-element failures instead of aborting; we retry just the
+# failed elements once via BPREDO (which re-runs only the not-ok ones),
+# and only if a failure persists do we stop -- with a message naming the
+# exact inputs that failed rather than an opaque worker traceback.
+#
+# On full success the return value is identical to a plain bpmapply call,
+# so the hot path is unchanged for the common case.
+.bpmapply_try <- function(FUN, iter_args, MoreArgs, BPPARAM, label) {
+    call_bp <- function(redo) {
+        args <- c(list(FUN = FUN), iter_args,
+                  list(MoreArgs = MoreArgs,
+                       SIMPLIFY = FALSE, USE.NAMES = TRUE,
+                       BPPARAM = BPPARAM))
+        if (!is.null(redo)) args$BPREDO <- redo
+        bptry(do.call(bpmapply, args))
+    }
+
+    res <- call_bp(NULL)
+    if (!all(bpok(res))) {
+        failed <- which(!bpok(res))
+        nm <- names(res)
+        labels <- if (!is.null(nm)) nm[failed] else as.character(failed)
+        message(sprintf(
+            "[%s] %d/%d input(s) failed on first pass; retrying once: %s",
+            label, length(failed), length(res),
+            paste(utils::head(labels, 5L), collapse = ", ")))
+        res <- call_bp(res)
+    }
+    if (!all(bpok(res))) {
+        failed <- which(!bpok(res))
+        nm <- names(res)
+        labels <- if (!is.null(nm)) nm[failed] else as.character(failed)
+        n_show <- min(length(failed), 10L)
+        # After bptry() a failed element is itself the captured condition.
+        first_err <- tryCatch(conditionMessage(res[[failed[1L]]]),
+                              error = function(e) "<error message unavailable>")
+        stop(sprintf(
+            "[%s] %d/%d input(s) failed after one retry:\n  %s%s\n  first error: %s",
+            label, length(failed), length(res),
+            paste(labels[seq_len(n_show)], collapse = "\n  "),
+            if (length(failed) > n_show)
+                sprintf("\n  ... and %d more", length(failed) - n_show) else "",
+            first_err), call. = FALSE)
+    }
+    res
+}
+
 # Splits a bpmapply call into chunks (so the master sees workers complete
 # periodically and can emit a progress line per chunk). Used only when the
 # caller asks for verbose >= 2; for verbose < 2 the helper degrades to a
 # single bpmapply call so there is no chunking overhead on the hot path.
+# Every underlying bpmapply runs through .bpmapply_try, so a single bad
+# input is retried once and, if still failing, reported by name.
 #
 # Signature mirrors bpmapply: FUN, then iterating arguments by name, then
 # MoreArgs / BPPARAM. Iterating arguments must be named and equal-length.
@@ -64,11 +116,9 @@
     stopifnot(all(vapply(iter_args, length, integer(1L)) == n))
 
     if (verbose < 2L) {
-        return(do.call(bpmapply,
-                       c(list(FUN = FUN), iter_args,
-                         list(MoreArgs = MoreArgs,
-                              SIMPLIFY = FALSE, USE.NAMES = TRUE,
-                              BPPARAM = BPPARAM))))
+        return(.bpmapply_try(FUN = FUN, iter_args = iter_args,
+                             MoreArgs = MoreArgs, BPPARAM = BPPARAM,
+                             label = label))
     }
 
     nworkers <- max(1L, bpnworkers(BPPARAM))
@@ -82,11 +132,9 @@
 
     for (chunk_idx in chunks) {
         chunk_args <- lapply(iter_args, function(a) a[chunk_idx])
-        chunk_res <- do.call(bpmapply,
-                             c(list(FUN = FUN), chunk_args,
-                               list(MoreArgs = MoreArgs,
-                                    SIMPLIFY = FALSE, USE.NAMES = TRUE,
-                                    BPPARAM = BPPARAM)))
+        chunk_res <- .bpmapply_try(FUN = FUN, iter_args = chunk_args,
+                                   MoreArgs = MoreArgs, BPPARAM = BPPARAM,
+                                   label = label)
         for (k in seq_along(chunk_idx)) result[[chunk_idx[k]]] <- chunk_res[[k]]
         done <- max(chunk_idx)
         elapsed <- as.numeric(Sys.time() - start_t, units = "secs")

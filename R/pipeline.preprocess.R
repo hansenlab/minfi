@@ -150,6 +150,62 @@
          xReactiveProbes = xReactiveProbes)
 }
 
+# Internal: inspect an already-built GDS so the cache-reuse path can report
+# the *true* surviving samples instead of pretending every input row made it
+# through QC. Opens the file read-only, asserts the nodes a streaming build
+# always writes are present, and reconstructs one targets row per surviving
+# GDS column (matched to the input samplesheet by sample barcode, which the
+# writer stores as basename(Basename) in pData/barcode).
+#
+# Returns NULL when the file cannot be trusted -- unreadable, truncated by a
+# killed run, or missing the expected nodes. The caller treats NULL as a
+# cache miss and rebuilds, so a half-written GDS from an OOM-killed run can
+# never be silently reused.
+#
+# keepProbes is deliberately NULL: which probes were dropped at build time is
+# not recoverable from the GDS alone (the original pre-drop manifest is not
+# stored), so reporting anything else would be a lie. keepSamples is a mask
+# over the *input* samplesheet rows, matching the fresh-build contract.
+.inspectExistingGDS <- function(gdsPath, sampleData) {
+    if (!requireNamespace("gdsfmt", quietly = TRUE)) return(NULL)
+
+    gds <- tryCatch(gdsfmt::openfn.gds(gdsPath, readonly = TRUE),
+                    error = function(e) NULL)
+    if (is.null(gds)) return(NULL)
+    on.exit(gdsfmt::closefn.gds(gds), add = TRUE)
+
+    nodes <- tryCatch(gdsfmt::ls.gdsn(gds), error = function(e) character(0L))
+    if (!all(c("betas", "pData") %in% nodes)) return(NULL)
+
+    gdsBarcodes <- tryCatch(
+        as.character(gdsfmt::read.gdsn(gdsfmt::index.gdsn(gds, "pData/barcode"))),
+        error = function(e) NULL)
+    if (is.null(gdsBarcodes) || length(gdsBarcodes) == 0L) return(NULL)
+
+    # betas must be a 2-D node whose column count matches the barcode vector;
+    # a mismatch means the write was interrupted between nodes.
+    bdim <- tryCatch(gdsfmt::objdesp.gdsn(gdsfmt::index.gdsn(gds, "betas"))$dim,
+                     error = function(e) NULL)
+    if (is.null(bdim) || length(bdim) != 2L ||
+            bdim[2L] != length(gdsBarcodes)) {
+        return(NULL)
+    }
+
+    inBarcodes  <- basename(sampleData$Basename)
+    # One targets row per GDS column, in GDS column order. Rows for GDS
+    # samples absent from the current samplesheet come back as NA but keep
+    # their barcode as the row name, so the result still describes the GDS.
+    idx         <- match(gdsBarcodes, inBarcodes)
+    targets     <- sampleData[idx, , drop = FALSE]
+    rownames(targets) <- gdsBarcodes
+    keepSamples <- inBarcodes %in% gdsBarcodes
+
+    list(targets     = targets,
+         keepSamples = keepSamples,
+         keepProbes  = NULL,
+         unmatched   = sum(is.na(idx)))
+}
+
 pipeline.preprocess <- function(
     dataDirectory,
     nonSpecificProbesPath,
@@ -179,14 +235,31 @@ pipeline.preprocess <- function(
                     nrow(parsed$sampleData), nrow(parsed$xReactiveProbes)))
 
     gdsPath <- paste0(datasetClass, ".gds")
-    if (!forceRebuild && file.exists(gdsPath)) {
-        message(sprintf(
-            "Reusing existing GDS file %s (set forceRebuild = TRUE to overwrite)",
-            gdsPath))
-        targets     <- parsed$sampleData
-        keepSamples <- rep(TRUE, nrow(parsed$sampleData))
-        keepProbes  <- NULL  # not recoverable from existing GDS alone
+    cached  <- if (!forceRebuild && file.exists(gdsPath)) {
+        .inspectExistingGDS(gdsPath, parsed$sampleData)
     } else {
+        NULL
+    }
+    if (!is.null(cached)) {
+        message(sprintf(
+            "Reusing existing GDS file %s (%d samples; set forceRebuild = TRUE to overwrite)",
+            gdsPath, nrow(cached$targets)))
+        if (cached$unmatched > 0L) {
+            warning(sprintf(
+                paste0("%d sample(s) in %s are not present in the current ",
+                       "samplesheet; their targets rows are NA. Set ",
+                       "forceRebuild = TRUE if the GDS is stale."),
+                cached$unmatched, gdsPath), call. = FALSE)
+        }
+        targets     <- cached$targets
+        keepSamples <- cached$keepSamples
+        keepProbes  <- cached$keepProbes
+    } else {
+        if (!forceRebuild && file.exists(gdsPath)) {
+            message(sprintf(
+                "Existing GDS file %s is unreadable or incomplete; rebuilding.",
+                gdsPath))
+        }
         res <- process.metharray.exp(
             base                  = dataDirectory,
             targets               = parsed$sampleData,

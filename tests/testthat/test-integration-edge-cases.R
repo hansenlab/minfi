@@ -53,12 +53,12 @@ test_that("read.metharray follows the .gz fallback when only gzipped IDATs are o
 
 test_that("process.metharray follows the .gz fallback when only gzipped IDATs are on disk", {
     skip_if_slow()
-    skip_if_no_minfidata()
+    skip_if_no_gds()
+    attach_gds_pkgs()
     bases <- .gz_only_workspace()
     on.exit(unlink(attr(bases, "dir"), recursive = TRUE), add = TRUE)
-    ms <- process.metharray(bases, layout = "methylset", verbose = 0L)
-    expect_s4_class(ms, "MethylSet")
-    expect_equal(ncol(ms), length(bases))
+    out <- .run_gds(bases)
+    expect_equal(length(out$samples), length(bases))
 })
 
 test_that("read.metharray refuses to merge IDATs from different array types", {
@@ -79,45 +79,28 @@ test_that("process.metharray refuses when address intersection across versions i
     mixed <- c(minfidata_basenames()[1L], minfidataepic_basenames()[1L])
     # The 2nd-version address read fires (it is a different probe count),
     # then .streamingBuildIndices intersects the two address spaces and
-    # finds zero shared loci -- triggering the "no loci left" stop.
-    expect_error(process.metharray(mixed, layout = "methylset", verbose = 0L),
-                 regexp = "no loci left")
+    # finds zero shared loci -- triggering the "no loci left" stop, which
+    # fires before any GDS write.
+    expect_error(
+        process.metharray(mixed, gds_path = tempfile(fileext = ".gds"),
+                          layout = "gds", verbose = 0L),
+        regexp = "no loci left")
 })
 
 test_that("process.metharray refuses when drop_probes empties the manifest", {
     skip_if_slow()
     skip_if_no_minfidata()
+    skip_if_not_installed("IlluminaHumanMethylation450kmanifest")
     bases <- minfidata_basenames()
-    ref <- process.metharray(bases, layout = "methylset", verbose = 0L)
-    drop_all <- featureNames(ref)
-    expect_error(process.metharray(bases, layout = "methylset",
-                                      drop_probes = drop_all, verbose = 0L),
-                 regexp = "no loci left")
-})
-
-test_that("process.metharray(layout = 'methylset', pData = ...) wires colData and subsets it under QC", {
-    skip_if_slow()
-    skip_if_no_minfidata()
-    bases <- minfidata_basenames()
-    pd <- data.frame(
-        Sample_Name = paste0("S", seq_along(bases)),
-        Group = rep(c("A", "B"), length.out = length(bases)),
-        stringsAsFactors = FALSE)
-
-    ms <- process.metharray(bases, layout = "methylset",
-                               pData = pd, verbose = 0L)
-    expect_true("Sample_Name" %in% colnames(colData(ms)))
-    expect_equal(colData(ms)$Group, pd$Group)
-
-    # Strict probe_detP threshold drops probes so the QC block runs; pData
-    # is non-NULL so the `if (!is.null(pData)) pData <- pData[keepSamples, ]`
-    # branch fires too (keepSamples is all TRUE here, but the line still
-    # executes the indexing).
-    ms_qc <- process.metharray(bases, layout = "methylset",
-                                  pData = pd,
-                                  probe_detP_threshold = 0.001, verbose = 0L)
-    expect_equal(ncol(ms_qc), nrow(pd))
-    expect_equal(colData(ms_qc)$Group, pd$Group)
+    # Dropping every locus in the manifest empties the output, tripping the
+    # "no loci left" stop before any GDS write. Pull the locus universe from
+    # the resolved 450k manifest rather than a full read.
+    manifest <- minfi:::.streamingResolveManifest(622399L)$manifest
+    drop_all <- getManifestInfo(manifest, "locusNames")
+    expect_error(
+        process.metharray(bases, gds_path = tempfile(fileext = ".gds"),
+                          layout = "gds", drop_probes = drop_all, verbose = 0L),
+        regexp = "no loci left")
 })
 
 test_that("process.metharray(layout = 'gds', pData = ...) writes the supplied phenotype columns into the GDS pData node", {
@@ -227,8 +210,10 @@ test_that("process.metharray reports Red-channel-only file misses", {
         }
         bases[i] <- b
     }
-    err <- tryCatch(process.metharray(bases, layout = "methylset", verbose = 0L),
-                    error = identity)
+    err <- tryCatch(
+        process.metharray(bases, gds_path = tempfile(fileext = ".gds"),
+                          layout = "gds", verbose = 0L),
+        error = identity)
     expect_s3_class(err, "error")
     expect_match(conditionMessage(err), sprintf("s%02d_Red\\.idat", length(src)))
 })
@@ -237,7 +222,8 @@ test_that("process.metharray errors when Green-channel IDATs cannot be resolved"
     skip_if_slow()
     expect_error(
         process.metharray(file.path(tempdir(), "not_a_real_basename"),
-                             layout = "methylset", verbose = 0L),
+                          gds_path = tempfile(fileext = ".gds"),
+                          layout = "gds", verbose = 0L),
         regexp = "do not exist")
 })
 
@@ -246,19 +232,14 @@ test_that("process.metharray(verbose = 2L) prints the mixed-cohort detection mes
     skip_if_no_minfidata()
     skip_if_not_installed("minfiDataEPIC")
     mixed <- c(minfidata_basenames()[1L], minfidataepic_basenames()[1L])
-    # The verbose >= 2 mixed-cohort message fires before .streamingBuildIndices
-    # runs, so we suppress the eventual "no loci left" error to assert on
-    # the captured messages.
-    msgs <- tryCatch(
-        capture_messages(
-            process.metharray(mixed, layout = "methylset", verbose = 2L)),
-        error = function(e) attr(e, "messages") %||% e$messages %||% character(0))
-    # capture_messages re-throws errors but yields the messages emitted
-    # before the throw; capture into a side-channel via a manual handler.
+    # The verbose >= 2 mixed-cohort line fires before .streamingBuildIndices
+    # hits the empty-intersection stop, so capture the messages emitted
+    # ahead of the error.
     msgs <- character(0)
     err <- tryCatch(
         withCallingHandlers(
-            process.metharray(mixed, layout = "methylset", verbose = 2L),
+            process.metharray(mixed, gds_path = tempfile(fileext = ".gds"),
+                              layout = "gds", verbose = 2L),
             message = function(m) {
                 msgs <<- c(msgs, conditionMessage(m))
                 invokeRestart("muffleMessage")
@@ -270,22 +251,24 @@ test_that("process.metharray(verbose = 2L) prints the mixed-cohort detection mes
 
 test_that("process.metharray(verbose = 2L) prints the dropped-samples list when QC removes any", {
     skip_if_slow()
-    skip_if_no_minfidata()
+    skip_if_no_gds()
+    attach_gds_pkgs()
     bases <- minfidata_basenames()
-    # An impossibly strict sample threshold drops every sample, which is
-    # the only deterministic way to trigger the QC-block path on
-    # minfiData's uniform colMeans. We capture the message stream and
-    # assert on the dropped-samples line; the downstream empty-matrix
-    # path is what we want exercised here.
+    # An impossibly strict sample threshold drops every sample, the only
+    # deterministic way to trigger the QC-block path on minfiData's uniform
+    # colMeans. The empty-cohort GDS write may then fail; the messages we
+    # assert on are emitted before that, so tolerate a downstream error.
     msgs <- character(0)
-    withCallingHandlers(
-        process.metharray(bases, layout = "methylset",
-                             sample_detP_threshold = 1e-300,
-                             verbose = 2L),
-        message = function(m) {
-            msgs <<- c(msgs, conditionMessage(m))
-            invokeRestart("muffleMessage")
-        })
+    tryCatch(
+        withCallingHandlers(
+            process.metharray(bases, gds_path = tempfile(fileext = ".gds"),
+                              layout = "gds", sample_detP_threshold = 1e-300,
+                              verbose = 2L),
+            message = function(m) {
+                msgs <<- c(msgs, conditionMessage(m))
+                invokeRestart("muffleMessage")
+            }),
+        error = identity)
     expect_true(any(grepl("dropped samples:", msgs)))
     expect_true(any(grepl("QC drops .+ samples", msgs)))
 })

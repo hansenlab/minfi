@@ -31,3 +31,53 @@ skip_if_slow <- function() {
         skip("integration test (real IDAT I/O); set MINFI_RUN_INTEGRATION=1 to run")
     }
 }
+
+# Gate for tests that drive process.metharray(layout = "gds"): on top of
+# the minfiData IDATs they need bigmelon + gdsfmt to write and read the
+# GDS file the worked pipeline.r produces.
+skip_if_no_gds <- function() {
+    skip_if_not_installed("minfiData")
+    skip_if_not_installed("BiocParallel")
+    skip_if_not_installed("bigmelon")
+    skip_if_not_installed("gdsfmt")
+}
+
+# process.metharray()'s GDS writer calls createfn.gds()/add.gdsn() with
+# unqualified names, expecting bigmelon + gdsfmt on the search path -- the
+# same contract pipeline.r relies on. Attach them for any test that drives
+# the layout = "gds" path.
+attach_gds_pkgs <- function() {
+    suppressPackageStartupMessages({
+        library(bigmelon)
+        library(gdsfmt)
+    })
+}
+
+# Materialize a GDS written by process.metharray(layout = "gds") into the
+# plain in-memory matrices + identifiers the tests assert on. gdsfmt stores
+# the bulk matrices without dimnames; the locus and sample identifiers live
+# in the fData/pData nodes (the bigmelon convention), so we read those
+# separately.
+.read_gds <- function(path) {
+    gf <- gdsfmt::openfn.gds(path)
+    on.exit(gdsfmt::closefn.gds(gf), add = TRUE)
+    fData <- gdsfmt::read.gdsn(gdsfmt::index.gdsn(gf, "fData"))
+    pData <- gdsfmt::read.gdsn(gdsfmt::index.gdsn(gf, "pData"))
+    list(
+        meth     = gdsfmt::read.gdsn(gdsfmt::index.gdsn(gf, "methylated")),
+        unmeth   = gdsfmt::read.gdsn(gdsfmt::index.gdsn(gf, "unmethylated")),
+        detP     = gdsfmt::read.gdsn(gdsfmt::index.gdsn(gf, "pvals")),
+        features = fData$Name,
+        samples  = pData$barcode)
+}
+
+# Run the fused reader into a throwaway GDS and return its materialized
+# contents. The on-disk file is deleted once it has been read back into
+# memory, so callers get a self-contained snapshot.
+.run_gds <- function(basenames, ...) {
+    path <- tempfile(fileext = ".gds")
+    on.exit(unlink(path), add = TRUE)
+    process.metharray(basenames, gds_path = path, layout = "gds",
+                      verbose = 0L, ...)
+    .read_gds(path)
+}

@@ -60,29 +60,15 @@
     locusNames  <- getManifestInfo(manifest, "locusNames")
     controlAddr <- getControlAddress(manifest, controlType = "NEGATIVE")
 
-    # 1. For each version, build an O(1) lookup environment over its
-    # addresses; an address is "available" iff it is in every version's env.
-    addr_envs <- lapply(version_addrs, function(addrs) {
-        e <- new.env(parent = emptyenv(), hash = TRUE, size = length(addrs))
-        for (a in addrs) assign(a, TRUE, envir = e)
-        e
-    })
+    # 1. "Available" means an address is present in every version's address
+    # list. %in% hashes its table argument, so each test is O(length(addrs)).
     addr_in_all <- if (length(version_addrs) == 1L) {
         # Single-version fast path: every probe address is in the only
         # version, so addr_in_all is constant TRUE -- skip the lookups.
         function(addrs) rep(TRUE, length(addrs))
     } else {
         function(addrs) {
-            keep <- rep(TRUE, length(addrs))
-            for (e in addr_envs) {
-                for (i in seq_along(addrs)) {
-                    if (keep[i] && !exists(addrs[i], envir = e,
-                                            inherits = FALSE)) {
-                        keep[i] <- FALSE
-                    }
-                }
-            }
-            keep
+            Reduce(`&`, lapply(version_addrs, function(v) addrs %in% v))
         }
     }
 
@@ -129,8 +115,8 @@
             refN            = length(addr))
         # Defensive invariant: out_loci is the address-intersection of
         # every version's IDAT, so every name in it must resolve in the
-        # current version's address vector. Only fires if the intersection
-        # logic above (Reduce("intersect", ...)) has been broken.
+        # current version's address vector. Only fires if the addr_in_all
+        # filtering above has been broken.
         # nocov start
         if (anyNA(unlist(idx[setdiff(names(idx), "refN")]))) {
             stop("[process.metharray] internal: address present in ",

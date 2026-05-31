@@ -62,6 +62,42 @@ referencePlatform      <- "IlluminaHumanMethylation450k"
 estimateCellCountsPerc <- 1
 
 # === PIPELINE =======================================================
+# Phase 0: fail fast on analysis-phase settings before the expensive
+# pre-processing pass (mirrors pipeline.r; arg names are plain-quoted here
+# rather than backtick-quoted to stay safe inside this unquoted heredoc).
+stopifnot(
+    "outlyxPerc must be a single number in (0, 1]" =
+        is.numeric(outlyxPerc) && length(outlyxPerc) == 1L &&
+        !is.na(outlyxPerc) && outlyxPerc > 0 && outlyxPerc <= 1,
+    "forceRenorm must be a single TRUE or FALSE" =
+        is.logical(forceRenorm) && length(forceRenorm) == 1L &&
+        !is.na(forceRenorm),
+    "gdsPlatform must be one of 450k, EPIC" =
+        is.character(gdsPlatform) && length(gdsPlatform) == 1L &&
+        gdsPlatform %in% c("450k", "EPIC"),
+    "referencePlatform must be a recognised Illumina platform" =
+        is.character(referencePlatform) && length(referencePlatform) == 1L &&
+        referencePlatform %in% c("IlluminaHumanMethylation450k",
+                                 "IlluminaHumanMethylationEPIC",
+                                 "IlluminaHumanMethylationEPICv2"),
+    "compositeCellType must be a single non-empty string" =
+        is.character(compositeCellType) && length(compositeCellType) == 1L &&
+        nzchar(compositeCellType),
+    "cellTypes must be a non-empty character vector" =
+        is.character(cellTypes) && length(cellTypes) >= 1L &&
+        all(nzchar(cellTypes)),
+    "estimateCellCountsPerc must be a single positive number" =
+        is.numeric(estimateCellCountsPerc) &&
+        length(estimateCellCountsPerc) == 1L &&
+        !is.na(estimateCellCountsPerc) && estimateCellCountsPerc > 0)
+
+.referencePkg <- sprintf("FlowSorted.%s.%s", compositeCellType,
+                         sub("IlluminaHumanMethylation", "", referencePlatform))
+if (!requireNamespace(.referencePkg, quietly = TRUE)) {
+    stop(sprintf("reference-data package %s is not installed.", .referencePkg),
+         call. = FALSE)
+}
+
 res <- pipeline.preprocess(
     dataDirectory         = dataDirectory,
     nonSpecificProbesPath = nonSpecificProbesPath,
@@ -74,6 +110,7 @@ res <- pipeline.preprocess(
     readerWorkers         = readerWorkers)
 
 gds <- openfn.gds(res\$gds_path, readonly = FALSE)
+tryCatch({
 
 message("Detecting outliers")
 outliers <- outlyx(gds, plot = FALSE, perc = outlyxPerc)
@@ -84,11 +121,16 @@ mvout <- outliers[which(outliers\$mv == "TRUE"), ]
 write.table(mvout, file = paste0("mv_outliers_", datasetClass, ".txt"),
             quote = FALSE, row.names = FALSE, col.names = TRUE, sep = "\\t")
 
+# Atomic normalisation: dasen writes a scratch node, promoted to normbetas
+# only on success so a crashed dasen cannot leave a half-written node.
 if (forceRenorm || !("normbetas" %in% ls.gdsn(gds))) {
     message("Normalizing")
+    scratch <- "normbetas_building"
+    if (scratch %in% ls.gdsn(gds)) delete.gdsn(index.gdsn(gds, scratch))
+    add.gdsn(gds, scratch)
+    dasen(gds, node = scratch)
     if ("normbetas" %in% ls.gdsn(gds)) delete.gdsn(index.gdsn(gds, "normbetas"))
-    add.gdsn(gds, "normbetas")
-    dasen(gds, node = "normbetas")
+    rename.gdsn(index.gdsn(gds, scratch), "normbetas")
 }
 
 message("Performing Principal Components Analysis")
@@ -104,7 +146,8 @@ cells <- estimateCellCounts.gds(
     cellTypes = cellTypes, referencePlatform = referencePlatform)
 write.table(cells, file = paste0("cellTypes_", datasetClass, ".txt"),
             quote = FALSE, row.names = FALSE, col.names = TRUE, sep = "\\t")
-closefn.gds(gds)
+
+}, finally = closefn.gds(gds))
 RPIPE
 
 # /tmp/rlib is ephemeral inside the container. Install the local fork of
