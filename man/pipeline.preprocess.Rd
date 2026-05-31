@@ -27,6 +27,7 @@ pipeline.preprocess(dataDirectory,
                  forceRebuild        = FALSE,
                  readerWorkers       = 1L,
                  verbose             = 2L,
+                 BPPARAM             = NULL,
                  .check_annotation   = function(pkg)
                                        requireNamespace(pkg, quietly = TRUE))
 }
@@ -51,12 +52,21 @@ pipeline.preprocess(dataDirectory,
   \item{forceRebuild}{If \code{FALSE} (default) and the GDS already
     exists, the read pass is skipped and the existing file is reused.
     Set to \code{TRUE} to overwrite.}
-  \item{readerWorkers}{IDAT-reader worker count for the
-    \code{MulticoreParam} backend. Default \code{1L} (serial).}
+  \item{readerWorkers}{IDAT-reader worker count for the default
+    \code{MulticoreParam} backend. Default \code{1L} (serial). Ignored
+    when \code{BPPARAM} is supplied.}
   \item{verbose}{Verbosity for the underlying reader; passed straight
     through to \code{\link{process.metharray.exp}}. \code{0L} silent,
     \code{1L} phase summaries + per-sample messages, \code{2L} adds
     master-side progress and footprint lines.}
+  \item{BPPARAM}{A \pkg{BiocParallel} \code{BiocParallelParam} object
+    defining the parallel backend for IDAT reading. \code{NULL}
+    (default) derives a \code{MulticoreParam} from \code{readerWorkers},
+    which suits most users. Pass an explicit backend
+    (\code{\link[BiocParallel]{SnowParam}} on Windows or for a socket
+    cluster, \code{BatchtoolsParam} under an HPC scheduler) when
+    \code{MulticoreParam} is unavailable or unsuitable; set the worker
+    count on that object rather than via \code{readerWorkers}.}
   \item{.check_annotation}{Injectable function used to check whether
     \code{annotationPackage} is installed. Default is
     \code{requireNamespace}. Exists for test stubbing; production

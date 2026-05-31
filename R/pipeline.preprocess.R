@@ -217,6 +217,7 @@ pipeline.preprocess <- function(
     forceRebuild        = FALSE,
     readerWorkers       = 1L,
     verbose             = 2L,
+    BPPARAM             = NULL,
     .check_annotation   = function(pkg) requireNamespace(pkg, quietly = TRUE)) {
 
     parsed <- .validateArgs(
@@ -233,6 +234,28 @@ pipeline.preprocess <- function(
 
     message(sprintf("Config validated: %d samples, %d cross-reactive probes.",
                     nrow(parsed$sampleData), nrow(parsed$xReactiveProbes)))
+
+    # Resolve the parallel backend. `readerWorkers` is the simple knob -- an
+    # integer worker count realised as a MulticoreParam, which is all most
+    # users need. Advanced users who require a different backend (SnowParam
+    # on Windows or a socket cluster, BatchtoolsParam under an HPC
+    # scheduler) pass a ready-made `BPPARAM`, in which case readerWorkers is
+    # ignored. Validating it here keeps a bad backend a sub-second failure
+    # rather than one that surfaces after IDAT reading has started.
+    if (is.null(BPPARAM)) {
+        BPPARAM <- BiocParallel::MulticoreParam(workers = readerWorkers)
+    } else {
+        if (!methods::is(BPPARAM, "BiocParallelParam")) {
+            stop("`BPPARAM` must be a BiocParallelParam object (e.g. ",
+                 "BiocParallel::SnowParam()), or NULL to derive one from ",
+                 "readerWorkers.", call. = FALSE)
+        }
+        if (readerWorkers != 1L) {
+            warning("`BPPARAM` was supplied, so `readerWorkers` is ignored; ",
+                    "set the worker count on the BPPARAM object instead.",
+                    call. = FALSE)
+        }
+    }
 
     gdsPath <- paste0(datasetClass, ".gds")
     cached  <- if (!forceRebuild && file.exists(gdsPath)) {
@@ -269,8 +292,7 @@ pipeline.preprocess <- function(
             sample_detP_threshold = sampleDetPThreshold,
             probe_detP_threshold  = probeDetPThreshold,
             verbose               = verbose,
-            BPPARAM               = BiocParallel::MulticoreParam(
-                                        workers = readerWorkers))
+            BPPARAM               = BPPARAM)
         targets     <- res$targets
         keepSamples <- res$keepSamples
         keepProbes  <- res$keepProbes
