@@ -197,6 +197,22 @@ test_that(".validateArgs errors when an IDAT pair is missing", {
     expect_match(conditionMessage(err), "5723646052_R02C02")
 })
 
+test_that(".validateArgs truncates the missing-IDAT list past five samples", {
+    fx <- .make_fixture()
+    on.exit(unlink(fx$root, recursive = TRUE), add = TRUE)
+    # Seven samplesheet rows, none with IDATs on disk: n_bad (7) exceeds the
+    # five-sample display cap, exercising the '... and N more' arm.
+    write.csv(
+        data.frame(Sample_Name = paste0("S", 1:7),
+                   Basename = sprintf("slide/sample_%d", 1:7),
+                   stringsAsFactors = FALSE),
+        fx$sheet_path, row.names = FALSE)
+    err <- tryCatch(.call_validate(fx), error = identity)
+    expect_s3_class(err, "error")
+    expect_match(conditionMessage(err), "7 sample\\(s\\)")
+    expect_match(conditionMessage(err), "and 2 more")
+})
+
 # ---- cross-reactive probes CSV structure ----------------------------
 
 test_that(".validateArgs errors when the cross-reactive CSV lacks TargetID", {

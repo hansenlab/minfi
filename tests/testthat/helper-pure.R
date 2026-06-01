@@ -21,6 +21,7 @@
     ".streamingBuildIndices",
     ".bytes_human",
     ".bytes_human_count",
+    ".bpmapply_try",
     ".bpmapply_with_progress",
     ".default.450k.annotation",
     ".default.epic.annotation",
@@ -28,9 +29,31 @@
     ".default.allergy.annotation",
     ".default.epicv2.annotation",
     "process.metharray.exp",
+    # utils.R base-R helpers (no minfi S4 classes needed for the paths
+    # the pure tests exercise -- the .isXOrStop guards are tested only on
+    # their error branches, where is() returns FALSE for a plain object).
+    "logit2",
+    "ilogit2",
+    ".show.annotation",
+    ".show.preprocessMethod",
+    ".getManifestString",
+    ".getAnnotationString",
+    ".betaFromMethUnmeth",
+    ".NA_type",
+    ".pDataFix",
+    ".harmonizeSex",
+    ".harmonizeDataFrames",
+    ".isGenomicOrStop",
+    ".isMethylOrStop",
+    ".isRGOrStop",
+    ".isMatrixBacked",
+    ".isDelayedArrayBacked",
+    ".isMethylOrRatio",
+    "getMethSignal",
     # Pipeline scaffolding (validation lives inline via stopifnot +
     # inline stop, no separate helper file)
     ".validateArgs",
+    ".inspectExistingGDS",
     "pipeline.preprocess")
 
 if ("minfi" %in% loadedNamespaces()) {

@@ -207,9 +207,11 @@
 # stored), so reporting anything else would be a lie. keepSamples is a mask
 # over the *input* samplesheet rows, matching the fresh-build contract.
 .inspectExistingGDS <- function(gdsPath, sampleData) {
+  # nocov start
   if (!requireNamespace("gdsfmt", quietly = TRUE)) {
     return(NULL)
   }
+  # nocov end
 
   gds <- tryCatch(gdsfmt::openfn.gds(gdsPath, readonly = TRUE),
     error = function(e) NULL

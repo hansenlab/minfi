@@ -211,6 +211,8 @@ ilogit2 <- function(x) 2^x / (1 + 2^x)
 .harmonizeSex <- function(vector) {
   # TODO: This function is not yet implemented
   stop("function not done")
+  # nocov start -- everything below is unreachable until the stub above is
+  # replaced with a real implementation.
   validMale <- c("M", "MALE")
   validFemale <- c("F", "FEMALE")
   if (is.factor(vector)) vector <- as.character(vector)
@@ -230,6 +232,7 @@ ilogit2 <- function(x) 2^x / (1 + 2^x)
     )
   }
   vector
+  # nocov end
 }
 
 .harmonizeDataFrames <- function(x, y) {
