@@ -38,7 +38,7 @@ concurrency:
 
 jobs:
   lint:
-    name: lint (fork files)
+    name: lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,33 +50,21 @@ jobs:
       - name: Install lintr
         run: Rscript -e 'install.packages("lintr")'
 
-      # The fork's value-add lives in these files (see CLAUDE.md). The
-      # rest of R/ is upstream minfi and is intentionally not linted.
-      # object_usage_linter needs the package namespace loadable, which
-      # it is not in this lightweight job, so it is disabled here; the
-      # rest of the default linter set runs.
+      # The whole R/ tree is linted. The linter configuration (including the
+      # disabled object_usage_linter / object_name_linter) lives in the
+      # repo-root .lintr file, which lint_dir() reads automatically.
+      #
+      # Tradeoff: because every file is linted -- not just the fork's
+      # value-add -- merging upstream minfi changes can surface lints in
+      # files the fork has not touched. Re-run styler (one-off) on any such
+      # files to bring them back into conformance.
       - name: Lint
         run: |
           Rscript -e '
-            files <- c(
-              "R/read.meth.R",
-              "R/read.meth.streaming.R",
-              "R/pipeline.preprocess.R",
-              "R/zzz.R",
-              "R/utils.R"
-            )
-            linters <- lintr::linters_with_defaults(
-              line_length_linter = lintr::line_length_linter(120L),
-              object_usage_linter = NULL
-            )
-            total <- 0L
-            for (f in files) {
-              l <- lintr::lint(f, linters = linters)
-              print(l)
-              total <- total + length(l)
-            }
-            if (total > 0L) {
-              stop(sprintf("lintr reported %d lint(s)", total))
+            l <- lintr::lint_dir("R")
+            print(l)
+            if (length(l) > 0L) {
+              stop(sprintf("lintr reported %d lint(s)", length(l)))
             }
           '
 
@@ -165,6 +153,10 @@ jobs:
     name: tests (integration)
     runs-on: ubuntu-latest
     container: bioconductor/bioconductor_docker:devel
+    # Gate the slow, data-package-heavy integration tests behind the fast
+    # bucket: they run only once pure + unit have passed, and run only the
+    # integration files (the fast bucket is not executed a second time).
+    needs: test-fast
     steps:
       - uses: actions/checkout@v4
 
@@ -175,8 +167,8 @@ jobs:
         with:
           dependencies: '"all"'
 
-      - name: Full suite (MINFI_RUN_INTEGRATION=1)
-        run: bash dev/run_tests.sh --integration
+      - name: Integration tests only (MINFI_RUN_INTEGRATION=1)
+        run: bash dev/run_tests.sh --integration-only
 
   coverage:
     name: coverage

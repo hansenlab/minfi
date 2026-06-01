@@ -15,18 +15,22 @@ setGeneric("mapToGenome", function(object, ...) standardGeneric("mapToGenome"))
 setGeneric("getManifest", function(object) standardGeneric("getManifest"))
 
 setGeneric(
-    "ratioConvert",
-    function(object, ...) standardGeneric("ratioConvert"))
+  "ratioConvert",
+  function(object, ...) standardGeneric("ratioConvert")
+)
 
 setGeneric(
-    "preprocessMethod",
-    function(object) standardGeneric("preprocessMethod"))
+  "preprocessMethod",
+  function(object) standardGeneric("preprocessMethod")
+)
 
 
 setGeneric(
-    "convertArray",
-    function(object, ...) standardGeneric("convertArray"))
+  "convertArray",
+  function(object, ...) standardGeneric("convertArray")
+)
 
 setGeneric(
-    "combineArrays",
-    function(object1, object2, ...) standardGeneric("combineArrays"))
+  "combineArrays",
+  function(object1, object2, ...) standardGeneric("combineArrays")
+)

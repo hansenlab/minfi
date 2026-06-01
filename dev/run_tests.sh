@@ -7,11 +7,17 @@
 # on repeat invocations unless removed.
 #
 # Usage:
-#     ilo bash dev/run_tests.sh                 # unit tests only (fast)
-#     ilo bash dev/run_tests.sh --integration   # unit + integration
+#     ilo bash dev/run_tests.sh                    # pure + unit only (fast)
+#     ilo bash dev/run_tests.sh --integration      # pure + unit + integration
+#     ilo bash dev/run_tests.sh --integration-only # integration files only
+#
+# The --integration-only mode runs nothing but the test-integration-*.R
+# files. CI uses it for the integration job, which `needs:` the fast job,
+# so the pure + unit buckets are not re-run after they have already passed.
 #
 # Test buckets:
-#   tests/testthat/test-unit-*.R         pure logic, no I/O, target <100ms each
+#   tests/testthat/test-pure-*.R         pure logic, no minfi load
+#   tests/testthat/test-unit-*.R         mocked, needs minfi classes
 #   tests/testthat/test-integration-*.R  real IDAT reads, GDS writes; ~1s each
 #                                        and gated by MINFI_RUN_INTEGRATION=1
 #
@@ -23,9 +29,11 @@
 set -e
 
 RUN_INTEGRATION=0
+ONLY_INTEGRATION=0
 for arg in "$@"; do
     case "$arg" in
-        --integration|-i)  RUN_INTEGRATION=1 ;;
+        --integration|-i)   RUN_INTEGRATION=1 ;;
+        --integration-only) RUN_INTEGRATION=1; ONLY_INTEGRATION=1 ;;
         *) echo "unknown arg: $arg" >&2; exit 2 ;;
     esac
 done
@@ -68,20 +76,31 @@ else
     echo "===== install marker fresh; skipping reinstall =====" >&2
 fi
 
-if [ "$RUN_INTEGRATION" = "1" ]; then
+# An empty filter runs every file; "integration" restricts test_dir to the
+# test-integration-*.R files (the prefix that survives testthat stripping
+# "test-" and ".R" from the file name).
+TEST_FILTER=
+if [ "$ONLY_INTEGRATION" = "1" ]; then
     export MINFI_RUN_INTEGRATION=1
-    echo "===== running testthat::test_dir (unit + integration) =====" >&2
+    TEST_FILTER=integration
+    echo "===== running testthat::test_dir (integration files only) =====" >&2
+elif [ "$RUN_INTEGRATION" = "1" ]; then
+    export MINFI_RUN_INTEGRATION=1
+    echo "===== running testthat::test_dir (pure + unit + integration) =====" >&2
 else
-    echo "===== running testthat::test_dir (unit only -- pass --integration for full) =====" >&2
+    echo "===== running testthat::test_dir (pure + unit -- pass --integration for full) =====" >&2
 fi
 
+MINFI_TEST_FILTER="$TEST_FILTER" \
 R_LIBS_USER=dev/scratch/rlib R --no-save --quiet -e '
 t0_total <- Sys.time()
 suppressPackageStartupMessages({
     library(minfi)
 })
 t0_tests <- Sys.time()
+filter <- Sys.getenv("MINFI_TEST_FILTER")
 res <- testthat::test_dir("tests/testthat", reporter = "summary",
+                          filter = if (nzchar(filter)) filter else NULL,
                           stop_on_failure = TRUE)
 load_secs <- as.numeric(t0_tests - t0_total, units = "secs")
 test_secs <- as.numeric(Sys.time() - t0_tests, units = "secs")

@@ -33,7 +33,8 @@ RUN R --no-save -e 'BiocManager::install(c( \
         "bigmelon", \
         "wateRmelon", \
         "FlowSorted.Blood.450k", \
-        "covr" \
+        "covr", \
+        "lintr" \
     ), ask = FALSE, update = FALSE)'
 
 WORKDIR /workspace

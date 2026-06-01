@@ -80,14 +80,21 @@ The shipped testthat suite under `tests/testthat/` is split into three buckets b
 Three runners, picked by what you're iterating on:
 
 ```
-ilo bash dev/run_pure_tests.sh             # ~1.5 s; pure-logic helpers only
-ilo bash dev/run_tests.sh                  # ~15 s; pure + unit, integration skipped
-ilo bash dev/run_tests.sh --integration    # ~6 min; everything
+ilo bash dev/run_pure_tests.sh                # ~1.5 s; pure-logic helpers only
+ilo bash dev/run_tests.sh                     # ~15 s; pure + unit, integration skipped
+ilo bash dev/run_tests.sh --integration       # ~6 min; everything
+ilo bash dev/run_tests.sh --integration-only  # integration files only (no pure/unit)
 ```
+
+`--integration-only` exists for the CI `test-integration` job, which `needs:` the fast `test-fast` job: integration runs only after pure + unit pass, and the fast buckets are not re-run. It filters `test_dir` to the `test-integration-*.R` files.
 
 `dev/run_tests.sh` installs the fork to `dev/scratch/rlib/` (host-mounted, persists across container invocations; first install pays ~2 min, subsequent runs skip via the `INSTALLED` marker). Set `FORCE_REINSTALL=1` after editing `R/`. The pure runner doesn't install anything — it sources `R/utils.R` + `R/zzz.R` + `R/read.meth.R` + `R/read.meth.streaming.R` into the test scope via `helper-pure.R`, so edits to those files are picked up instantly.
 
 Coverage (`dev/run_coverage.sh`) always sets `MINFI_RUN_INTEGRATION=1` and runs the full suite (covr instruments + loads the package, so library-load cost is paid anyway).
+
+### Linting
+
+The CI `lint` job runs `lintr::lint_dir("R")` over the whole `R/` tree. The linter configuration lives in the repo-root `.lintr` file (read automatically), not inlined in the workflow: defaults plus `line_length_linter(120L)`, with `object_usage_linter` and `object_name_linter` disabled (the latter because minfi's public API is camelCase/dotted.case by design). `lintr` is preinstalled in the dev container, so `ilo bash -c 'Rscript -e "print(lintr::lint_dir(\"R\"))"'` works without an extra install. Note: because the whole tree is linted, merging upstream minfi can surface lints in untouched files — re-run `styler` (a one-off formatter, not part of the toolchain) on any such files to reconform them.
 
 ### Fastest iteration loop (interactive)
 
