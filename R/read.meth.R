@@ -44,7 +44,7 @@
 # Exported functions -----------------------------------------------------------
 
 read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
-                           force = FALSE) {
+                           force = FALSE, BPPARAM = SerialParam()) {
 
     # TODO: Need to think about API. Currently, if `BACKEND` is NULL then the
     #       RGSet is matrix-backed. However, within the DelayedArray package,
@@ -55,7 +55,6 @@ read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
     #       (at least within minfi).
     BACKEND <- getAutoRealizationBackend()
     BPREDO <- list()
-    BPPARAM <- SerialParam()
 
     # Check files exist
     basenames <- sub("_Grn\\.idat.*", "", basenames)
@@ -337,7 +336,8 @@ read.metharray.sheet <- function(base, pattern = "csv$", ignore.case = TRUE,
 
 read.metharray.exp <- function(base = NULL, targets = NULL, extended = FALSE,
                                recursive = FALSE, verbose = FALSE,
-                               force = FALSE) {
+                               force = FALSE,
+                               BPPARAM = SerialParam()) {
     if (!is.null(targets)) {
         if (!"Basename" %in% names(targets)) {
             stop("Need 'Basename' amongst the column names of 'targets'")
@@ -351,7 +351,8 @@ read.metharray.exp <- function(base = NULL, targets = NULL, extended = FALSE,
             basenames = files,
             extended = extended,
             verbose = verbose,
-            force = force)
+            force = force,
+            BPPARAM = BPPARAM)
         pD <- targets
         pD$filenames <- files
         rownames(pD) <- colnames(rgSet)
@@ -398,5 +399,6 @@ read.metharray.exp <- function(base = NULL, targets = NULL, extended = FALSE,
         basenames = commonFiles,
         extended = extended,
         verbose = verbose,
-        force = force)
+        force = force,
+        BPPARAM = BPPARAM)
 }
