@@ -9,7 +9,7 @@
 }
 \usage{
 read.metharray.exp(base = NULL, targets = NULL, extended = FALSE,
-    recursive = FALSE, verbose = FALSE, force = FALSE)
+    recursive = FALSE, verbose = FALSE, force = FALSE, BPPARAM = SerialParam())
 }
 \arguments{
   \item{base}{The base directory.}
@@ -20,6 +20,8 @@ read.metharray.exp(base = NULL, targets = NULL, extended = FALSE,
   \item{verbose}{Should the function be verbose?}
   \item{force}{Should reading different size IDAT files be forced? See
     the documentation for \code{\link{read.metharray}}}
+  \item{BPPARAM}{A \code{BiocParallelParam} object controlling IDAT
+    reading. The default, \code{SerialParam()}, uses serial evaluation.}
 }
 \details{
   If the \code{targets} argument is \code{NULL}, the function finds all

@@ -7,7 +7,8 @@
   Parsing IDAT files from Illumina methylation arrays.
 }
 \usage{
-read.metharray(basenames, extended = FALSE, verbose = FALSE, force = FALSE)
+read.metharray(basenames, extended = FALSE, verbose = FALSE, force = FALSE,
+               BPPARAM = SerialParam())
 }
 \arguments{
   \item{basenames}{The basenames or filenames of the IDAT files.  By
@@ -20,6 +21,8 @@ read.metharray(basenames, extended = FALSE, verbose = FALSE, force = FALSE)
   \item{verbose}{Should the function be verbose?}
   \item{force}{Should reading different size IDAT files be forced? See
     Details.}
+  \item{BPPARAM}{A \code{BiocParallelParam} object controlling IDAT
+    reading. The default, \code{SerialParam()}, uses serial evaluation.}
 }
 \details{
   The type of methylation array is guess by looking at the number of
