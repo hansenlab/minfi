@@ -140,30 +140,57 @@ read.metharray <- function(basenames, extended = FALSE, verbose = FALSE,
              "array size but seemingly all of the same type.\n  You can force ",
              "this by 'force=TRUE', see the man page ?read.metharray")
     }
-    commonAddresses <- as.character(
-        Reduce("intersect", lapply(G.Quants, rownames)))
+
+
+
+    # NOTE: Skip intersection and address matching when all green and red
+    #       matrices have identical addresses in the same order.
+    #       Also comparing the serialized version of the addresses is faster.
+    referenceAddresses <- rownames(G.Quants[[1]])
+    addressesMatch <- function(quantsList, referenceAddresses) {
+        referenceAddressesBytes <- serialize( referenceAddresses, NULL, version = 3L)
+        for (quants in quantsList) {
+            if (!identical(serialize(rownames(quants), NULL, version = 3L), referenceAddressesBytes)) {
+                return(FALSE)
+            }
+        }
+        TRUE
+    }
+    identicalAddresses <- addressesMatch(G.Quants, referenceAddresses) && addressesMatch(R.Quants, referenceAddresses)
+    if (identicalAddresses && !anyDuplicated(referenceAddresses) ) {
+        commonAddresses <- referenceAddresses
+        extractQuantsField <- function(Quants, fieldName) {
+            Quants[, fieldName]
+        }
+    } else {
+        commonAddresses <- as.character(Reduce("intersect", lapply(G.Quants, rownames)))
+        extractQuantsField <- function(Quants, fieldName) {
+            Quants[commonAddresses, fieldName]
+        }
+    }
+
     # NOTE: Must manually set colnames because it is not safe to assume these
     #       will be correctly deparsed
     GreenMean <- do.call(
         cbind,
-        lapply(G.Quants, function(xx) xx[commonAddresses, "Mean"]))
+        lapply(G.Quants, extractQuantsField, fieldName = "Mean"))
     colnames(GreenMean) <- names(G.Quants)
     RedMean <- do.call(
         cbind,
-        lapply(R.Quants, function(xx) xx[commonAddresses, "Mean"]))
+        lapply(R.Quants, extractQuantsField, fieldName = "Mean"))
     colnames(RedMean) <- names(R.Quants)
     if (extended) {
         GreenSD <- do.call(
             cbind,
-            lapply(G.Quants, function(xx) xx[commonAddresses, "SD"]))
+            lapply(G.Quants, extractQuantsField, fieldName = "SD"))
         colnames(GreenSD) <- names(G.Quants)
         RedSD <- do.call(
             cbind,
-            lapply(R.Quants, function(xx) xx[commonAddresses, "SD"]))
+            lapply(R.Quants, extractQuantsField, fieldName = "SD"))
         colnames(RedSD) <- names(R.Quants)
         NBeads <- do.call(
             cbind,
-            lapply(G.Quants, function(xx) xx[commonAddresses, "NBeads"]))
+            lapply(G.Quants, extractQuantsField, fieldName = "NBeads"))
         colnames(NBeads) <- names(G.Quants)
     }
     ptime2 <- proc.time()
